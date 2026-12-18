@@ -1,0 +1,57 @@
+name: CV Craft Windows draft 1.1.2
+on:
+  push:
+    branches: [codex/cv-craft-windows-draft-1.1.2]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cv-craft-windows-draft-1-1-2
+  cancel-in-progress: true
+
+jobs:
+  package:
+    if: github.repository == 'philo-max/CV-Craft-Convert'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: resume-app
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: resume-app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install locked frontend dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build NSIS installer with the existing updater key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: pwsh
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Repository updater signing key is not available.' }
+          npm run desktop:build -- --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = "src-tauri/target/release/bundle/nsis"
+          $installers = @(Get-ChildItem $dir -File -Filter "*setup.exe")
+          if ($installers.Count -ne 1) { throw "Expected exactly one NSIS installer." }
+          $installer = $installers[0]
+          if (!(Test-Path "$($installer.FullName).sig")) { throw "Tauri updater signature is missing." }
+          $hash = (Get-FileHash -Algorithm SHA256 $installer.FullName).Hash.ToLowerInvariant()
+          "$hash  $($installer.Name)" | Set-Content "$dir/SHA256SUMS.txt" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CV-Craft-1.1.2-windows-x64-draft
+          path: |
+            resume-app/src-tauri/target/release/bundle/nsis/*setup.exe
+            resume-app/src-tauri/target/release/bundle/nsis/*setup.exe.sig
+            resume-app/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
